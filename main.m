@@ -1,6 +1,7 @@
-%% Attitude Determination: TRIAD vs QUEST (SVD) vs MEKF (fixed)
+%% Attitude Determination: TRIAD vs SVD (optimal Wahba solution) vs MEKF
 % Minimal, consistent, scalar-first quaternions [q0; q1; q2; q3]
 clear; close all; clc;
+rng(1);   % reproducible noise
 
 %% Simulation parameters
 dt    = 0.1;           % [s]
@@ -91,7 +92,7 @@ for k = 2:N
     q_triad(:,k) = dcm2quat(C_triad);
 
     %--------------------------------------------------------------
-    % QUEST via Wahba (SVD)
+    % Wahba's problem via SVD (Markley 1988): same optimal attitude as QUEST
     %--------------------------------------------------------------
     w1 = 1/sun_noise^2;
     w2 = 1/mag_noise^2;
@@ -220,8 +221,8 @@ plot(t, err_triad*180/pi, 'r-', 'LineWidth', 1.5); hold on;
 plot(t, err_quest*180/pi, 'b-', 'LineWidth', 1.5);
 plot(t, err_mekf*180/pi,  'g-', 'LineWidth', 2.0);
 xlabel('Time [s]'); ylabel('Attitude Error [deg]');
-title('Attitude Determination: TRIAD vs QUEST vs MEKF');
-legend('TRIAD','QUEST (SVD)','MEKF','Location','best'); grid on;
+title('Attitude Determination: TRIAD vs SVD vs MEKF');
+legend('TRIAD','SVD (Wahba)','MEKF','Location','best'); grid on;
 
 subplot(2,1,2);
 colors = lines(3);
@@ -241,12 +242,16 @@ xlabel('Time [s]'); ylabel('Innovation Norm'); grid on;
 title('MEKF Innovation History');
 
 %% Performance Summary
+% Statistics skip k = 1, where every method still holds the shared initial guess.
+% The MEKF row also skips its first second of convergence.
+idx  = 2:N;
+idxm = find(t >= 1.0);
 fprintf('\n=== Performance Summary ===\n');
 fprintf('Algorithm | RMSE [deg] | Std Dev [deg] | Max Error [deg]\n');
 fprintf('----------|------------|---------------|----------------\n');
 fprintf('TRIAD     | %10.4f | %13.4f | %15.4f\n', ...
-    sqrt(mean(err_triad.^2))*180/pi, std(err_triad)*180/pi, max(err_triad)*180/pi);
-fprintf('QUEST     | %10.4f | %13.4f | %15.4f\n', ...
-    sqrt(mean(err_quest.^2))*180/pi, std(err_quest)*180/pi, max(err_quest)*180/pi);
-fprintf('MEKF      | %10.4f | %13.4f | %15.4f\n', ...
-    sqrt(mean(err_mekf.^2))*180/pi, std(err_mekf)*180/pi, max(err_mekf)*180/pi);
+    sqrt(mean(err_triad(idx).^2))*180/pi, std(err_triad(idx))*180/pi, max(err_triad(idx))*180/pi);
+fprintf('SVD       | %10.4f | %13.4f | %15.4f\n', ...
+    sqrt(mean(err_quest(idx).^2))*180/pi, std(err_quest(idx))*180/pi, max(err_quest(idx))*180/pi);
+fprintf('MEKF t>=1s| %10.4f | %13.4f | %15.4f\n', ...
+    sqrt(mean(err_mekf(idxm).^2))*180/pi, std(err_mekf(idxm))*180/pi, max(err_mekf(idxm))*180/pi);
