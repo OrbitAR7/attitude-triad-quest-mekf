@@ -1,4 +1,4 @@
-%% Attitude Determination: TRIAD vs SVD (optimal Wahba solution) vs MEKF
+%% Attitude Determination: TRIAD vs SVD and QUEST (optimal Wahba solutions) vs MEKF
 % Minimal, consistent, scalar-first quaternions [q0; q1; q2; q3]
 clear; close all; clc;
 rng(1);   % reproducible noise
@@ -48,11 +48,13 @@ end
 
 %% Initialize estimates
 q_triad = zeros(4, N);
+q_svd   = zeros(4, N);
 q_quest = zeros(4, N);
 q_mekf  = zeros(4, N);
 
 q0 = vnorm([0.99; 0.1; 0.05; 0.03]);  % same initial guess for all
 q_triad(:,1) = q0;
+q_svd(:,1)   = q0;
 q_quest(:,1) = q0;
 q_mekf(:,1)  = q0;
 
@@ -92,30 +94,12 @@ for k = 2:N
     q_triad(:,k) = dcm2quat(C_triad);
 
     %--------------------------------------------------------------
-    % Wahba's problem via SVD (Markley 1988): same optimal attitude as QUEST
+    % Wahba's problem, weighted by 1/sigma^2: SVD (Markley 1988) and QUEST
+    % (Shuster & Oh 1981) should give the same attitude
     %--------------------------------------------------------------
-    w1 = 1/sun_noise^2;
-    w2 = 1/mag_noise^2;
-    B  = w1*(b1*r1') + w2*(b2*r2');  % solve b ≈ R r
-
-    [U,~,V] = svd(B);
-    Rw = U * diag([1,1,det(U*V')]) * V';  % inertial -> body
-
-    qQ = dcm2quat(Rw);
-
-    % auto-disambiguate mapping direction
-    err_dir  = norm(Rw*r1 - b1) + norm(Rw*r2 - b2);
-    R_conj   = quat2dcm([qQ(1); -qQ(2:4)]);
-    err_conj = norm(R_conj*r1 - b1) + norm(R_conj*r2 - b2);
-    
-    if err_conj < err_dir 
-        qQ = [qQ(1); -qQ(2:4)]; 
-    end
-    
-    if qQ(1) < 0 
-        qQ = -qQ; 
-    end
-    q_quest(:,k) = qQ;
+    w = [1/sun_noise^2, 1/mag_noise^2];
+    q_svd(:,k)   = wahba_svd([b1, b2], [r1, r2], w);
+    q_quest(:,k) = quest([b1, b2], [r1, r2], w);
 
     %--------------------------------------------------------------
     % MEKF (left-multiplicative, difference residual, tangent-plane R)
@@ -197,12 +181,18 @@ end
 
 %% Error metrics (rad -> deg)
 err_triad = zeros(1,N);
+err_svd   = zeros(1,N);
 err_quest = zeros(1,N);
 err_mekf  = zeros(1,N);
+quest_vs_svd = zeros(1,N);
 for k = 1:N
     err_triad(k) = quat_err_angle(q_true(:,k), q_triad(:,k));
+    err_svd(k)   = quat_err_angle(q_true(:,k), q_svd(:,k));
     err_quest(k) = quat_err_angle(q_true(:,k), q_quest(:,k));
     err_mekf(k)  = quat_err_angle(q_true(:,k), q_mekf(:,k));
+    % atan2 form: quat_err_angle uses acos, which cannot resolve below ~1e-8 rad
+    qe = quat_mult([q_svd(1,k); -q_svd(2:4,k)], q_quest(:,k));
+    quest_vs_svd(k) = 2*atan2(norm(qe(2:4)), abs(qe(1)));
 end
 
 %% Convergence check
@@ -218,11 +208,12 @@ end
 figure('Position',[100 100 900 700]);
 subplot(2,1,1);
 plot(t, err_triad*180/pi, 'r-', 'LineWidth', 1.5); hold on;
-plot(t, err_quest*180/pi, 'b-', 'LineWidth', 1.5);
+plot(t, err_svd*180/pi,   'b-', 'LineWidth', 1.5);
+plot(t, err_quest*180/pi, 'c--', 'LineWidth', 1.5);
 plot(t, err_mekf*180/pi,  'g-', 'LineWidth', 2.0);
 xlabel('Time [s]'); ylabel('Attitude Error [deg]');
-title('Attitude Determination: TRIAD vs SVD vs MEKF');
-legend('TRIAD','SVD (Wahba)','MEKF','Location','best'); grid on;
+title('Attitude Determination: TRIAD vs SVD vs QUEST vs MEKF');
+legend('TRIAD','SVD (Wahba)','QUEST','MEKF','Location','best'); grid on;
 
 subplot(2,1,2);
 colors = lines(3);
@@ -252,6 +243,9 @@ fprintf('----------|------------|---------------|----------------\n');
 fprintf('TRIAD     | %10.4f | %13.4f | %15.4f\n', ...
     sqrt(mean(err_triad(idx).^2))*180/pi, std(err_triad(idx))*180/pi, max(err_triad(idx))*180/pi);
 fprintf('SVD       | %10.4f | %13.4f | %15.4f\n', ...
+    sqrt(mean(err_svd(idx).^2))*180/pi, std(err_svd(idx))*180/pi, max(err_svd(idx))*180/pi);
+fprintf('QUEST     | %10.4f | %13.4f | %15.4f\n', ...
     sqrt(mean(err_quest(idx).^2))*180/pi, std(err_quest(idx))*180/pi, max(err_quest(idx))*180/pi);
 fprintf('MEKF t>=1s| %10.4f | %13.4f | %15.4f\n', ...
     sqrt(mean(err_mekf(idxm).^2))*180/pi, std(err_mekf(idxm))*180/pi, max(err_mekf(idxm))*180/pi);
+fprintf('\nLargest QUEST vs SVD difference: %.2e deg\n', max(quest_vs_svd(idx))*180/pi);
