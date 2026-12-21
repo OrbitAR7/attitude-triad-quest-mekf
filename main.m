@@ -16,7 +16,7 @@ gyro_noise = 1e-3;       % [rad/s] white noise on gyro
 gyro_bias  = [0.002; -0.002; 0.001]; % [rad/s] constant bias (truth)
 
 %% True attitude trajectory (slow rotation about Z)
-omega_true  = [0; 0; 0.05];          % [rad/s]
+omega_true  = [0; 0; 0.05];          % body rate [rad/s]
 q_true      = zeros(4, N);
 q_true(:,1) = [1; 0; 0; 0];          % scalar-first
 
@@ -104,79 +104,11 @@ for k = 2:N
     %--------------------------------------------------------------
     % MEKF (left-multiplicative, difference residual, tangent-plane R)
     %--------------------------------------------------------------
-
-    % === Prediction ===
-    omega_hat = gyro_meas(:,k-1) - bias_est;     % \hat{ω} = ω̃ - \hat{b}
-    q_pred    = quat_propagate(q_mekf(:,k-1), omega_hat, dt);
-
-    % Linearized error dynamics δx=[δθ;δb]:
-    % F = [ -[ω̂×]  -I ; 0  0 ]
-    F = zeros(6,6);
-    F(1:3,1:3) = -skew(omega_hat);
-    F(1:3,4:6) = -eye(3);
-
-    % Discretize Φ with Rodrigues-based block (stable for this rate)
-    Delta = omega_hat*dt;
-    th    = norm(Delta);
-    A     = skew(Delta);
-    I3    = eye(3);
-
-    if th > 1e-8
-        T11 = I3 - (sin(th)/th)*A + ((1 - cos(th))/th^2)*(A*A);
-        T12 = -dt*( I3 - ((1 - cos(th))/th^2)*A + ((th - sin(th))/th^3)*(A*A) );
-    else
-        T11 = I3 - A + 0.5*(A*A);
-        T12 = -dt*( I3 - 0.5*A + (1/6)*(A*A) );
-    end
-    
-    Phi = eye(6);
-    Phi(1:3,1:3) = T11;
-    Phi(1:3,4:6) = T12;
-
-    P = Phi*P*Phi' + Qk;
-    P = 0.5*(P+P');   % symmetry guard
-
-    % === Update with two unit vectors (difference residual) ===
-    C_pred   = quat2dcm(q_pred);
-    vhat_sun = vnorm(C_pred*sun_ref);
-    vhat_mag = vnorm(C_pred*mag_ref);
-
-    y = [ (sun_meas(:,k) - vhat_sun);
-          (mag_meas(:,k) - vhat_mag) ];
-    innovation_history(k) = norm(y);
-
-    % For left-multiplicative error and diff residual: H = [ -[vhat×]  0 ]
-    H = zeros(6,6);
-    H(1:3,1:3) = -skew(vhat_sun);
-    H(4:6,1:3) = -skew(vhat_mag);
-
-    % Noise only in tangent plane: R = σ^2 (I - vhat vhat^T)
-    Rsun = (sun_noise^2)*(I3 - vhat_sun*vhat_sun.');
-    Rmag = (mag_noise^2)*(I3 - vhat_mag*vhat_mag.');
-    Rk   = blkdiag(Rsun, Rmag) + 1e-12*eye(6);  
-
-    S = H*P*H' + Rk;
-    if cond(S) < 1e8
-        K = (P*H')/S;
-    else
-        K = P*H'*pinv(S);
-    end
-
-    dx     = K*y;
-    dtheta = dx(1:3);
-    dbias  = dx(4:6);
-
-    % Small-angle quaternion for correction (left injection)
-    dq = [1; 0.5*dtheta];
-    q_mekf(:,k) = vnorm( quat_mult(dq, q_pred) );   % q <- dq ⊗ q_pred
-
-    bias_est = bias_est + dbias;
+    [q_mekf(:,k), bias_est, P, innovation_history(k)] = mekf_step( ...
+        q_mekf(:,k-1), bias_est, P, gyro_meas(:,k-1), ...
+        [sun_meas(:,k), mag_meas(:,k)], [sun_ref, mag_ref], ...
+        [sun_noise, mag_noise], Qk, dt);
     bias_est_history(:,k) = bias_est;
-
-    % Joseph-form covariance update
-    I6 = eye(6);
-    P  = (I6 - K*H)*P*(I6 - K*H)' + K*Rk*K';
-    P  = 0.5*(P+P');
 end
 
 %% Error metrics (rad -> deg)
@@ -225,7 +157,7 @@ for i = 1:3
 end
 xlabel('Time [s]'); ylabel('Gyro Bias [deg/s]');
 title('MEKF Gyro Bias Estimation');
-legend('True X','True Y','True Z','Est X','Est Y','Est Z','Location','best'); grid on;
+legend('True X','True Y','True Z','Est X','Est Y','Est Z','Location','southeast','NumColumns',2); grid on;
 
 figure('Position',[100 100 900 350]);
 plot(t, innovation_history, 'LineWidth', 1.5);
